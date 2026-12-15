@@ -1,0 +1,5 @@
+# Copy this file to local.properties (it is not shared or committed).
+# sdk.dir is usually written by Android Studio by itself.
+sdk.dir=C\:\\Users\\YOU\\AppData\\Local\\Android\\Sdk
+# Sentry project key (DSN). Leave empty to build without Sentry.
+sentry.dsn=

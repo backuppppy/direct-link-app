@@ -1,0 +1,286 @@
+package com.directlink.app
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.yausername.youtubedl_android.YoutubeDL
+import io.sentry.Sentry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : Activity() {
+
+    private val scope = MainScope()
+    private var job: Job? = null
+
+    private lateinit var input: EditText
+    private lateinit var goButton: Button
+    private lateinit var status: TextView
+    private lateinit var results: LinearLayout
+    private lateinit var copyAllButton: Button
+    private lateinit var versionText: TextView
+
+    private val allLinks = mutableListOf<String>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(buildUi())
+        refreshVersion()
+        if (savedInstanceState == null) handleShare(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShare(intent)
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    /** A link shared from another app ("Share" menu) goes straight into the box and runs. */
+    private fun handleShare(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        input.setText(text)
+        start()
+    }
+
+    private fun start() {
+        val urls = LinkExtractor.findUrls(input.text.toString())
+        if (urls.isEmpty()) {
+            status.text = "לא מצאתי קישור. הדביקו קישור שמתחיל ב-http או https."
+            return
+        }
+        job?.cancel()
+        results.removeAllViews()
+        allLinks.clear()
+        copyAllButton.visibility = View.GONE
+        goButton.isEnabled = false
+
+        job = scope.launch {
+            try {
+                status.text = "מכין את המנוע…"
+                val ready = (application as App).engineReady.await()
+                ready.exceptionOrNull()?.let {
+                    status.text = "המנוע לא עלה: ${it.message}"
+                    return@launch
+                }
+                var ok = 0
+                urls.forEachIndexed { i, url ->
+                    status.text = "מוציא קישור ${i + 1} מתוך ${urls.size}…"
+                    val items = withContext(Dispatchers.IO) { LinkExtractor.extract(url) }
+                    items.forEach { item ->
+                        results.addView(resultCard(item))
+                        if (item is LinkResult.Success) {
+                            ok++
+                            allLinks += item.links.map { it.url }
+                        }
+                    }
+                }
+                status.text = "סיימתי: $ok הצליחו מתוך ${results.childCount}."
+                copyAllButton.visibility = if (allLinks.isNotEmpty()) View.VISIBLE else View.GONE
+            } finally {
+                goButton.isEnabled = true
+            }
+        }
+    }
+
+    private fun updateYtDlp(button: Button) {
+        button.isEnabled = false
+        versionText.text = "מעדכן את yt-dlp…"
+        scope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    (application as App).engineReady.await().getOrThrow()
+                    when (YoutubeDL.updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)) {
+                        YoutubeDL.UpdateStatus.DONE -> "yt-dlp עודכן."
+                        YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp כבר בגרסה האחרונה."
+                        null -> "העדכון לא החזיר תשובה."
+                    }
+                } catch (e: Exception) {
+                    Sentry.captureException(e)
+                    "העדכון נכשל: ${e.message}"
+                }
+            }
+            button.isEnabled = true
+            refreshVersion(msg)
+        }
+    }
+
+    private fun refreshVersion(prefix: String? = null) {
+        val v = YoutubeDL.versionName(applicationContext) ?: YoutubeDL.version(applicationContext)
+        val line = if (v != null) "גרסת yt-dlp: $v" else "גרסת yt-dlp: המובנית באפליקציה"
+        versionText.text = listOfNotNull(prefix, line).joinToString("\n")
+    }
+
+    private fun copy(text: String, what: String) {
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm.setPrimaryClip(ClipData.newPlainText(what, text))
+        Toast.makeText(this, "$what הועתק", Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------- UI, built in code ----------
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun buildUi(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+
+        input = EditText(this).apply {
+            hint = "הדביקו קישור אחד או כמה, בשורות נפרדות או עם רווח"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_VARIATION_URI
+            minLines = 3
+            maxLines = 8
+            gravity = Gravity.TOP or Gravity.START
+        }
+        root.addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        goButton = Button(this).apply {
+            text = "הוצא קישורים"
+            setOnClickListener { start() }
+        }
+        val paste = Button(this).apply {
+            text = "הדבק"
+            setOnClickListener {
+                val clip = getSystemService(ClipboardManager::class.java).primaryClip
+                val t = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@MainActivity)
+                if (!t.isNullOrBlank()) {
+                    val cur = input.text.toString()
+                    input.setText(if (cur.isBlank()) t else "$cur\n$t")
+                }
+            }
+        }
+        val clear = Button(this).apply {
+            text = "נקה"
+            setOnClickListener {
+                job?.cancel()
+                input.setText("")
+                results.removeAllViews()
+                allLinks.clear()
+                copyAllButton.visibility = View.GONE
+                status.text = ""
+            }
+        }
+        val weight = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+        row.addView(goButton, LinearLayout.LayoutParams(0, WRAP_CONTENT, 2f))
+        row.addView(paste, weight)
+        row.addView(clear, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        root.addView(row)
+
+        status = TextView(this).apply { setPadding(0, dp(8), 0, dp(8)) }
+        root.addView(status)
+
+        copyAllButton = Button(this).apply {
+            text = "העתק את כל הקישורים"
+            visibility = View.GONE
+            setOnClickListener { copy(allLinks.joinToString("\n"), "כל הקישורים") }
+        }
+        root.addView(copyAllButton)
+
+        results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply { addView(results) }
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        val updateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        versionText = TextView(this).apply { textSize = 12f }
+        val updateButton = Button(this).apply { text = "עדכן yt-dlp" }
+        updateButton.setOnClickListener { updateYtDlp(updateButton) }
+        updateRow.addView(versionText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        updateRow.addView(updateButton)
+        root.addView(updateRow)
+
+        return root
+    }
+
+    private fun resultCard(item: LinkResult): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.parseColor("#888888"))
+            }
+        }
+        val lp = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) }
+        card.layoutParams = lp
+
+        fun small(text: String) = TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            textDirection = View.TEXT_DIRECTION_LTR
+        }
+
+        when (item) {
+            is LinkResult.Success -> {
+                card.addView(TextView(this).apply {
+                    text = item.title
+                    setTypeface(typeface, Typeface.BOLD)
+                    textSize = 15f
+                })
+                card.addView(small(item.source))
+                item.links.forEach { link ->
+                    card.addView(TextView(this).apply {
+                        text = link.label
+                        setPadding(0, dp(8), 0, 0)
+                    })
+                    card.addView(TextView(this).apply {
+                        text = link.url
+                        textSize = 12f
+                        maxLines = 3
+                        ellipsize = TextUtils.TruncateAt.END
+                        textDirection = View.TEXT_DIRECTION_LTR
+                        setTextIsSelectable(true)
+                    })
+                    card.addView(Button(this).apply {
+                        text = "העתק"
+                        setOnClickListener { copy(link.url, "הקישור") }
+                    }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                }
+            }
+            is LinkResult.Failure -> {
+                card.addView(small(item.source))
+                card.addView(TextView(this).apply {
+                    text = "שגיאה: ${item.message}"
+                    setTextColor(Color.parseColor("#C62828"))
+                    setPadding(0, dp(6), 0, 0)
+                })
+            }
+        }
+        return card
+    }
+}
