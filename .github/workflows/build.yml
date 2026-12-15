@@ -21,20 +21,24 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      # Optional: a fixed debug signing key, so a new APK installs over the old one.
-      # Without this secret each build gets a new key and Android asks to uninstall first.
-      - name: Restore debug keystore
+      # Fixed signing key from repository secrets, so a new APK installs over the old one.
+      - name: Restore signing key
         env:
-          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
-        if: ${{ env.DEBUG_KEYSTORE_B64 != '' }}
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
         run: |
-          mkdir -p ~/.android
-          echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+          if [ -n "$RELEASE_KEYSTORE_B64" ]; then
+            echo "$RELEASE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "RELEASE_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Using the fixed signing key"
+          else
+            echo "No signing key secret yet: using a temporary debug key"
+          fi
 
       - name: Build debug APK
         env:
           # Sentry key comes only from the repository secret; empty = Sentry off.
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace

@@ -13,6 +13,10 @@ val localProps = Properties().apply {
 }
 val sentryDsn: String = (localProps.getProperty("sentry.dsn") ?: System.getenv("SENTRY_DSN") ?: "").trim()
 
+// Fixed signing key, so every new APK installs over the old one as an update.
+// CI decodes it from repository secrets; it is never stored in the repo.
+val keystorePath: String? = System.getenv("RELEASE_KEYSTORE_FILE")?.takeIf { file(it).exists() }
+
 android {
     namespace = "com.directlink.app"
     compileSdk = 36
@@ -30,9 +34,24 @@ android {
         }
     }
 
+    signingConfigs {
+        if (keystorePath != null) {
+            create("fixed") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: "directlink"
+                keyPassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (keystorePath != null) signingConfig = signingConfigs.getByName("fixed")
+        }
         release {
             isMinifyEnabled = false
+            if (keystorePath != null) signingConfig = signingConfigs.getByName("fixed")
         }
     }
 
