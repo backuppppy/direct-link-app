@@ -16,6 +16,8 @@ import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.Window
+import android.view.WindowInsets
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
@@ -31,12 +33,21 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 
 class MainActivity : Activity() {
 
+    companion object {
+        /** Max time for one link before it is shown as an error. */
+        private const val LINK_TIMEOUT_MS = 180_000L
+    }
+
     private val scope = MainScope()
     private var job: Job? = null
+    @Volatile private var currentProcessId: String? = null
 
     private lateinit var input: EditText
     private lateinit var goButton: Button
@@ -50,6 +61,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Own title line instead of the system action bar, which covered the text box on Android 15.
+        requestWindowFeature(Window.FEATURE_NO_TITLE)
         setContentView(buildUi())
         refreshVersion()
         if (savedInstanceState == null) handleShare(intent)
@@ -62,6 +75,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        cancelRun()
         scope.cancel()
         super.onDestroy()
     }
@@ -80,11 +94,11 @@ class MainActivity : Activity() {
             status.text = "לא מצאתי קישור. הדביקו קישור שמתחיל ב-http או https."
             return
         }
-        job?.cancel()
+        cancelRun()
         results.removeAllViews()
         allLinks.clear()
         copyAllButton.visibility = View.GONE
-        goButton.isEnabled = false
+        setRunning(true)
 
         job = scope.launch {
             try {
@@ -97,7 +111,18 @@ class MainActivity : Activity() {
                 var ok = 0
                 urls.forEachIndexed { i, url ->
                     status.text = "מוציא קישור ${i + 1} מתוך ${urls.size}…"
-                    val items = withContext(Dispatchers.IO) { LinkExtractor.extract(url) }
+                    val pid = UUID.randomUUID().toString()
+                    currentProcessId = pid
+                    val items = withTimeoutOrNull(LINK_TIMEOUT_MS) {
+                        runInterruptible(Dispatchers.IO) { LinkExtractor.extract(url, pid) }
+                    } ?: run {
+                        // Timed out: stop yt-dlp and show it as an error on this link's card.
+                        withContext(Dispatchers.IO) { YoutubeDL.destroyProcessById(pid) }
+                        val msg = "לא התקבלה תשובה תוך ${LINK_TIMEOUT_MS / 60_000} דקות"
+                        LinkExtractor.report(url, RuntimeException("Timeout: $msg"))
+                        listOf(LinkResult.Failure(url, msg))
+                    }
+                    currentProcessId = null
                     items.forEach { item ->
                         results.addView(resultCard(item))
                         if (item is LinkResult.Success) {
@@ -109,9 +134,27 @@ class MainActivity : Activity() {
                 status.text = "סיימתי: $ok הצליחו מתוך ${results.childCount}."
                 copyAllButton.visibility = if (allLinks.isNotEmpty()) View.VISIBLE else View.GONE
             } finally {
-                goButton.isEnabled = true
+                setRunning(false)
             }
         }
+    }
+
+    /** Stops the current run and the yt-dlp process behind it. */
+    private fun cancelRun() {
+        val running = job?.isActive == true
+        job?.cancel()
+        currentProcessId?.let { pid ->
+            Thread { YoutubeDL.destroyProcessById(pid) }.start()
+        }
+        currentProcessId = null
+        if (running) {
+            status.text = "בוטל."
+            copyAllButton.visibility = if (allLinks.isNotEmpty()) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun setRunning(running: Boolean) {
+        goButton.text = if (running) "בטל" else "הוצא קישורים"
     }
 
     private fun updateYtDlp(button: Button) {
@@ -227,9 +270,26 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(16))
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
+        // Android 15+ draws the app edge to edge: keep content clear of the status bar,
+        // the navigation bar and the keyboard.
+        if (Build.VERSION.SDK_INT >= 30) {
+            val base = dp(16)
+            root.setOnApplyWindowInsetsListener { v, insets ->
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
+                )
+                v.setPadding(base + bars.left, base + bars.top, base + bars.right, base + bars.bottom)
+                insets
+            }
+        }
 
         root.addView(TextView(this).apply {
-            text = "קישור ישיר · גרסה ${BuildConfig.VERSION_NAME} (בנייה ${BuildConfig.BUILD_NUMBER}, ${BuildConfig.GIT_SHA})"
+            text = "קישור ישיר"
+            textSize = 20f
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        root.addView(TextView(this).apply {
+            text = "גרסה ${BuildConfig.VERSION_NAME} (בנייה ${BuildConfig.BUILD_NUMBER}, ${BuildConfig.GIT_SHA})"
             textSize = 12f
             setPadding(0, 0, 0, dp(8))
         })
@@ -247,7 +307,7 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         goButton = Button(this).apply {
             text = "הוצא קישורים"
-            setOnClickListener { start() }
+            setOnClickListener { if (job?.isActive == true) cancelRun() else start() }
         }
         val paste = Button(this).apply {
             text = "הדבק"
@@ -263,7 +323,7 @@ class MainActivity : Activity() {
         val clear = Button(this).apply {
             text = "נקה"
             setOnClickListener {
-                job?.cancel()
+                cancelRun()
                 input.setText("")
                 results.removeAllViews()
                 allLinks.clear()

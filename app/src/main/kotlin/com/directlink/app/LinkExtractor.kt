@@ -40,7 +40,7 @@ object LinkExtractor {
      * returns the direct link(s). A playlist returns one result per item.
      * Must run off the main thread.
      */
-    fun extract(url: String): List<LinkResult> {
+    fun extract(url: String, processId: String? = null): List<LinkResult> {
         val request = YoutubeDLRequest(url).apply {
             addOption("--dump-json")
             // "b" = best single file that has both video and audio.
@@ -51,7 +51,7 @@ object LinkExtractor {
             addOption("--playlist-end", 50)
         }
         return try {
-            val response = YoutubeDL.execute(request, null, null)
+            val response = YoutubeDL.execute(request, processId, null)
             val results = response.out.lineSequence()
                 .map { it.trim() }
                 .filter { it.startsWith("{") }
@@ -66,6 +66,8 @@ object LinkExtractor {
             }
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
+            listOf(LinkResult.Failure(url, "בוטל"))
+        } catch (e: YoutubeDL.CanceledException) {
             listOf(LinkResult.Failure(url, "בוטל"))
         } catch (e: Exception) {
             report(url, e)
@@ -124,7 +126,7 @@ object LinkExtractor {
         return (errors.ifEmpty { lines.takeLast(1) }).joinToString("\n").take(500)
     }
 
-    private fun report(url: String, e: Throwable) {
+    fun report(url: String, e: Throwable) {
         val host = try { URI(url).host ?: "" } catch (_: Exception) { "" }
         Sentry.captureException(e) { scope ->
             scope.setTag("site", host)
