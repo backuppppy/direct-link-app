@@ -14,6 +14,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.text.TextUtils
+import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
 import android.view.Window
@@ -56,6 +57,11 @@ class MainActivity : Activity() {
     private lateinit var copyAllButton: Button
     private lateinit var versionText: TextView
     private lateinit var appUpdateButton: Button
+    private lateinit var historyList: LinearLayout
+    private lateinit var resultsTab: Button
+    private lateinit var historyTab: Button
+    private lateinit var scroll: ScrollView
+    private var showingHistory = false
 
     private val allLinks = mutableListOf<String>()
 
@@ -95,6 +101,7 @@ class MainActivity : Activity() {
             return
         }
         cancelRun()
+        showHistory(false)
         results.removeAllViews()
         allLinks.clear()
         copyAllButton.visibility = View.GONE
@@ -123,6 +130,9 @@ class MainActivity : Activity() {
                         listOf(LinkResult.Failure(url, msg))
                     }
                     currentProcessId = null
+                    withContext(Dispatchers.IO) {
+                        items.forEach { HistoryStore.add(applicationContext, it) }
+                    }
                     items.forEach { item ->
                         results.addView(resultCard(item))
                         if (item is LinkResult.Success) {
@@ -260,6 +270,148 @@ class MainActivity : Activity() {
         Toast.makeText(this, "$what הועתק", Toast.LENGTH_SHORT).show()
     }
 
+    // ---------- History ----------
+
+    private fun showHistory(show: Boolean) {
+        showingHistory = show
+        results.visibility = if (show) View.GONE else View.VISIBLE
+        historyList.visibility = if (show) View.VISIBLE else View.GONE
+        copyAllButton.visibility =
+            if (!show && allLinks.isNotEmpty() && job?.isActive != true) View.VISIBLE else View.GONE
+        styleTabs()
+        if (show) renderHistory()
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun styleTabs() {
+        resultsTab.setTypeface(null, if (showingHistory) Typeface.NORMAL else Typeface.BOLD)
+        historyTab.setTypeface(null, if (showingHistory) Typeface.BOLD else Typeface.NORMAL)
+        resultsTab.isEnabled = showingHistory
+        historyTab.isEnabled = !showingHistory
+    }
+
+    private fun renderHistory() {
+        scope.launch {
+            val entries = withContext(Dispatchers.IO) { HistoryStore.load(applicationContext) }
+            historyList.removeAllViews()
+            if (entries.isEmpty()) {
+                historyList.addView(TextView(this@MainActivity).apply {
+                    text = "אין עדיין היסטוריה. כל קישור שתוציאו יישמר כאן, רק בטלפון שלכם."
+                    setPadding(0, dp(12), 0, 0)
+                })
+                return@launch
+            }
+            val header = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            header.addView(TextView(this@MainActivity).apply {
+                text = "${entries.size} קישורים שמורים. קישור ישיר פג אחרי כמה שעות; אם הוא לא נפתח, לחצו \"הוצא שוב\"."
+                textSize = 12f
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            header.addView(Button(this@MainActivity).apply {
+                text = "נקה הכל"
+                setOnClickListener {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("למחוק את כל ההיסטוריה?")
+                        .setMessage("${entries.size} רשומות יימחקו מהטלפון.")
+                        .setPositiveButton("מחק") { _, _ ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) { HistoryStore.clear(applicationContext) }
+                                renderHistory()
+                            }
+                        }
+                        .setNegativeButton("ביטול", null)
+                        .show()
+                }
+            })
+            historyList.addView(header)
+            entries.forEach { historyList.addView(historyCard(it)) }
+        }
+    }
+
+    private fun historyCard(e: HistoryEntry): View {
+        val card = cardContainer()
+        card.addView(TextView(this).apply {
+            text = e.title ?: e.source
+            setTypeface(typeface, Typeface.BOLD)
+            textSize = 15f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        val ago = DateUtils.getRelativeTimeSpanString(e.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
+        val date = DateUtils.formatDateTime(
+            this, e.time,
+            DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_NUMERIC_DATE
+        )
+        card.addView(TextView(this).apply {
+            text = "$date · $ago"
+            textSize = 12f
+        })
+        if (e.title != null) card.addView(ltrSmall(e.source))
+        if (e.error != null) {
+            card.addView(TextView(this).apply {
+                text = "שגיאה: ${e.error}"
+                setTextColor(Color.parseColor("#C62828"))
+                setPadding(0, dp(6), 0, 0)
+            })
+        }
+        e.links.forEach { link ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(4), 0, 0)
+            }
+            row.addView(TextView(this).apply { text = link.label }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            row.addView(Button(this).apply {
+                text = "העתק"
+                setOnClickListener { copy(link.url, "הקישור") }
+            })
+            card.addView(row)
+        }
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(Button(this).apply {
+            text = "הוצא שוב"
+            setOnClickListener {
+                input.setText(e.source)
+                start()
+            }
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 2f))
+        actions.addView(Button(this).apply {
+            text = "העתק מקור"
+            setOnClickListener { copy(e.source, "הקישור המקורי") }
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 2f))
+        actions.addView(Button(this).apply {
+            text = "מחק"
+            setOnClickListener {
+                scope.launch {
+                    withContext(Dispatchers.IO) { HistoryStore.remove(applicationContext, e.source) }
+                    renderHistory()
+                }
+            }
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        card.addView(actions)
+        return card
+    }
+
+    private fun cardContainer() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setStroke(dp(1), Color.parseColor("#888888"))
+        }
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) }
+    }
+
+    private fun ltrSmall(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+        textDirection = View.TEXT_DIRECTION_LTR
+    }
+
     // ---------- UI, built in code ----------
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -329,6 +481,7 @@ class MainActivity : Activity() {
                 allLinks.clear()
                 copyAllButton.visibility = View.GONE
                 status.text = ""
+                showHistory(false)
             }
         }
         val weight = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
@@ -347,9 +500,32 @@ class MainActivity : Activity() {
         }
         root.addView(copyAllButton)
 
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        resultsTab = Button(this).apply {
+            text = "תוצאות"
+            setOnClickListener { showHistory(false) }
+        }
+        historyTab = Button(this).apply {
+            text = "היסטוריה"
+            setOnClickListener { showHistory(true) }
+        }
+        tabs.addView(resultsTab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        tabs.addView(historyTab, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        root.addView(tabs)
+
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply { addView(results) }
+        historyList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(results)
+            addView(historyList)
+        }
+        scroll = ScrollView(this).apply { addView(content) }
         root.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        styleTabs()
 
         val updateRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
