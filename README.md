@@ -3,6 +3,8 @@
 Android app (Kotlin): paste or share one or more video links, get the direct media link back, without downloading.
 
 - Engine: [youtubedl-android](https://github.com/yausername/youtubedl-android) 0.18.1 (bundles Python + yt-dlp). GPL-3.0.
+- Version: CI build N -> 0.1.N (see RUN_OFFSET in the workflow). The version shows at the top of the app.
+- In-app update: "בדוק עדכון לאפליקציה" reads the latest GitHub release of UPDATE_REPO and installs its APK. The repository (or a separate releases repository) must be public for this.
 - Per link: `yt-dlp --dump-json -f "b/bv*+ba"`. Single file with audio+video when the site has one, otherwise separate video and audio links. Playlists: up to 50 items.
 - Share menu: appears for shared text (links) from any app.
 - "עדכן yt-dlp" button updates yt-dlp from its GitHub releases inside the app.

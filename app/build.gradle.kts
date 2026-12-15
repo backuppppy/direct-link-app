@@ -11,6 +11,11 @@ val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
+// Version: every CI build gets the next number (0.1.1, 0.1.2, ...). Local builds are 0.1.0.
+val buildNumber: Int = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 0
+val gitSha: String = (System.getenv("GITHUB_SHA") ?: "local").take(7)
+// GitHub repository the app checks for new versions (releases/latest).
+val updateRepo: String = System.getenv("UPDATE_REPO")?.takeIf { it.isNotBlank() } ?: "backuppppy/direct-link-app"
 val sentryDsn: String = (localProps.getProperty("sentry.dsn") ?: System.getenv("SENTRY_DSN") ?: "").trim()
 
 // Fixed signing key, so every new APK installs over the old one as an update.
@@ -25,8 +30,11 @@ android {
         applicationId = "com.directlink.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 1 + buildNumber
+        versionName = "0.1.$buildNumber"
+        buildConfigField("int", "BUILD_NUMBER", buildNumber.toString())
+        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         manifestPlaceholders["sentryDsn"] = sentryDsn
         ndk {
             // Xiaomi/most modern phones are 64-bit ARM. Add "armeabi-v7a" for old phones.
@@ -53,6 +61,10 @@ android {
             isMinifyEnabled = false
             if (keystorePath != null) signingConfig = signingConfigs.getByName("fixed")
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     packaging {

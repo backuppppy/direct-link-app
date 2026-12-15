@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # Versions: run 5 -> 0.1.1, run 6 -> 0.1.2, and so on. 0.1.0 was the first build.
+  RUN_OFFSET: 4
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,6 +24,11 @@ jobs:
           java-version: "17"
 
       - uses: gradle/actions/setup-gradle@v4
+
+      - name: Set version
+        run: |
+          echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER - RUN_OFFSET))" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=0.1.$((GITHUB_RUN_NUMBER - RUN_OFFSET))" >> "$GITHUB_ENV"
 
       # Fixed signing key from repository secrets, so a new APK installs over the old one.
       - name: Restore signing key
@@ -34,39 +43,40 @@ jobs:
             echo "No signing key secret yet: using a temporary debug key"
           fi
 
-      - name: Build debug APK
+      - name: Build APK
         env:
           # Sentry key comes only from the repository secret; empty = Sentry off.
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          # Repository the app checks for updates. Set the UPDATE_REPO variable to use another one.
+          UPDATE_REPO: ${{ vars.UPDATE_REPO || github.repository }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk "direct-link-$VERSION_NAME.apk"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: direct-link-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: direct-link-${{ env.VERSION_NAME }}
+          path: direct-link-${{ env.VERSION_NAME }}.apk
           if-no-files-found: error
 
-      # Publish the APK as a GitHub release ("latest"), so it can be downloaded on the phone,
-      # and keep a copy on the "apk" branch.
-      - name: Publish APK
+      # Each build becomes a GitHub release "v0.1.N"; the app checks releases/latest.
+      - name: Publish release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk direct-link-debug.apk
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest direct-link-debug.apk \
-            --title "Latest build" \
-            --notes "Debug build from ${GITHUB_SHA::7}" \
-            --prerelease --target "$GITHUB_SHA"
-          mkdir /tmp/apkbranch && cp direct-link-debug.apk /tmp/apkbranch/
+          gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create "v$VERSION_NAME" "direct-link-$VERSION_NAME.apk" \
+            --title "$VERSION_NAME" \
+            --notes "Build $BUILD_NUMBER from ${GITHUB_SHA::7}" \
+            --target "$GITHUB_SHA" --latest
+          mkdir /tmp/apkbranch && cp "direct-link-$VERSION_NAME.apk" /tmp/apkbranch/direct-link-debug.apk
           cd /tmp/apkbranch
           git init -q -b apk
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
           git add direct-link-debug.apk
-          git commit -qm "APK from ${GITHUB_SHA::7}"
+          git commit -qm "APK $VERSION_NAME from ${GITHUB_SHA::7}"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" apk

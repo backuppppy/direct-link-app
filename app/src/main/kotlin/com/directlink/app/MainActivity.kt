@@ -1,6 +1,10 @@
 package com.directlink.app
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -40,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var results: LinearLayout
     private lateinit var copyAllButton: Button
     private lateinit var versionText: TextView
+    private lateinit var appUpdateButton: Button
 
     private val allLinks = mutableListOf<String>()
 
@@ -131,6 +136,75 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- In-app update of this app ----------
+
+    private fun checkAppUpdate() {
+        appUpdateButton.isEnabled = false
+        appUpdateButton.text = "בודק עדכון…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { AppUpdater.check() }
+            appUpdateButton.isEnabled = true
+            appUpdateButton.text = "בדוק עדכון לאפליקציה"
+            when (result) {
+                is UpdateCheck.UpToDate ->
+                    toast("יש לך את הגרסה האחרונה (${BuildConfig.VERSION_NAME})")
+                is UpdateCheck.Failed -> {
+                    Sentry.captureMessage("App update check failed: ${result.message}")
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("בדיקת עדכון נכשלה")
+                        .setMessage(result.message)
+                        .setPositiveButton("סגור", null)
+                        .show()
+                }
+                is UpdateCheck.Available -> {
+                    val mb = result.release.sizeBytes / (1024 * 1024)
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("גרסה ${result.release.version} זמינה")
+                        .setMessage("הגרסה שלך: ${BuildConfig.VERSION_NAME}. להוריד ולהתקין? (${mb}MB)")
+                        .setPositiveButton("עדכן") { _, _ -> downloadAndInstall(result.release) }
+                        .setNegativeButton("לא עכשיו", null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun downloadAndInstall(release: AppRelease) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("צריך אישור התקנה")
+                .setMessage("כדי לעדכן מתוך האפליקציה, אפשרו לה להתקין אפליקציות, ואז לחצו שוב על בדיקת עדכון.")
+                .setPositiveButton("לפתוח הגדרות") { _, _ ->
+                    startActivity(
+                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                    )
+                }
+                .setNegativeButton("ביטול", null)
+                .show()
+            return
+        }
+        appUpdateButton.isEnabled = false
+        scope.launch {
+            try {
+                val apk = withContext(Dispatchers.IO) {
+                    AppUpdater.download(applicationContext, release) { p ->
+                        runOnUiThread { appUpdateButton.text = "מוריד עדכון… $p%" }
+                    }
+                }
+                appUpdateButton.text = "פותח התקנה…"
+                withContext(Dispatchers.IO) { AppUpdater.install(applicationContext, apk) }
+            } catch (e: Exception) {
+                Sentry.captureException(e)
+                toast("העדכון נכשל: ${e.message}")
+            } finally {
+                appUpdateButton.isEnabled = true
+                appUpdateButton.text = "בדוק עדכון לאפליקציה"
+            }
+        }
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
     private fun refreshVersion(prefix: String? = null) {
         val v = YoutubeDL.versionName(applicationContext) ?: YoutubeDL.version(applicationContext)
         val line = if (v != null) "גרסת yt-dlp: $v" else "גרסת yt-dlp: המובנית באפליקציה"
@@ -153,6 +227,12 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(16))
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
+
+        root.addView(TextView(this).apply {
+            text = "קישור ישיר · גרסה ${BuildConfig.VERSION_NAME} (בנייה ${BuildConfig.BUILD_NUMBER}, ${BuildConfig.GIT_SHA})"
+            textSize = 12f
+            setPadding(0, 0, 0, dp(8))
+        })
 
         input = EditText(this).apply {
             hint = "הדביקו קישור אחד או כמה, בשורות נפרדות או עם רווח"
@@ -221,6 +301,12 @@ class MainActivity : Activity() {
         updateRow.addView(versionText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         updateRow.addView(updateButton)
         root.addView(updateRow)
+
+        appUpdateButton = Button(this).apply {
+            text = "בדוק עדכון לאפליקציה"
+            setOnClickListener { checkAppUpdate() }
+        }
+        root.addView(appUpdateButton, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         return root
     }
