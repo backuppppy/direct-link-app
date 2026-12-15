@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -44,3 +44,25 @@ jobs:
           name: direct-link-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      # Publish the APK as a GitHub release ("latest"), so it can be downloaded on the phone,
+      # and keep a copy on the "apk" branch.
+      - name: Publish APK
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk direct-link-debug.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest direct-link-debug.apk \
+            --title "Latest build" \
+            --notes "Debug build from ${GITHUB_SHA::7}" \
+            --prerelease --target "$GITHUB_SHA"
+          mkdir /tmp/apkbranch && cp direct-link-debug.apk /tmp/apkbranch/
+          cd /tmp/apkbranch
+          git init -q -b apk
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add direct-link-debug.apk
+          git commit -qm "APK from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" apk
